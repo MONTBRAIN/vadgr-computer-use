@@ -55,6 +55,12 @@ class TestTheScanRange:
         assert ci_gates.main(["secrets"]) == 0
         assert calls == [("secret_patterns.py", "--event-file", path, "--git-range", f"{BASE}..{MERGE}")]
 
+    def test_a_pull_request_update_still_scans_from_its_base(self, world):
+        calls, _, event = world
+        event("pull_request", {**pull(), "before": TIP})
+        assert ci_gates.main(["secrets"]) == 0
+        assert calls[0][-1] == f"{BASE}..{MERGE}"
+
     def test_a_push_scans_from_the_old_tip(self, world):
         calls, _, event = world
         path = event("push", push())
