@@ -13,6 +13,8 @@ SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "check_no_secrets.py"
 
 
 def load_module():
+    # The command imports its scan, `secret_patterns`, from its own folder.
+    sys.path.insert(0, str(SCRIPT.parent))
     spec = importlib.util.spec_from_file_location("check_no_secrets", SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
