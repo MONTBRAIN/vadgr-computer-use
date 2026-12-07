@@ -89,6 +89,33 @@ class TestValuesThatAreNotOfTheirForm:
             ci_gates.main(["secrets"])
         assert calls == []
 
+    def test_a_commit_id_must_be_forty_lower_case_hex_characters_in_text(self, world):
+        calls, _, event = world
+        for before in ("A" * 40, "1" * 39, "1" * 40 + "x", int("1" * 40)):
+            event("push", push(before=before))
+            with pytest.raises(ci_gates.Refused):
+                ci_gates.main(["secrets"])
+        assert calls == []
+
+    def test_a_run_commit_that_is_not_a_commit_id_is_refused(self, world, monkeypatch):
+        calls, _, event = world
+        event("push", push())
+        monkeypatch.setenv("GITHUB_SHA", "HEAD")
+        with pytest.raises(ci_gates.Refused):
+            ci_gates.main(["attribution"])
+        assert calls == []
+
+    def test_each_pull_request_gate_checks_the_commits_it_passes(self, world):
+        calls, _, event = world
+        for gate in ("readme", "evidence"):
+            event("pull_request", pull(base={"sha": "main"}))
+            with pytest.raises(ci_gates.Refused):
+                ci_gates.main([gate])
+        event("pull_request", pull(head={"sha": "feature"}))
+        with pytest.raises(ci_gates.Refused):
+            ci_gates.main(["evidence"])
+        assert calls == []
+
     def test_a_default_branch_with_shell_text_is_refused(self, world):
         calls, state, event = world
         state["reachable"] = False
@@ -161,4 +188,22 @@ class TestTheCommandLine:
         event("push", push())
         assert ci_gates.main(["deploy"]) == 2
         assert ci_gates.main([]) == 2
+        assert ci_gates.main(["secrets", "attribution"]) == 2
         assert calls == []
+
+
+class TestTheDefaultBranchTip:
+    def test_the_tip_git_prints_must_be_a_commit_id(self, monkeypatch):
+        printed = {"out": TIP + "\n"}
+        seen = []
+
+        def run(args, **kwargs):
+            seen.append(args)
+            return ci_gates.subprocess.CompletedProcess(args, 0, stdout=printed["out"], stderr="")
+
+        monkeypatch.setattr(ci_gates.subprocess, "run", run)
+        assert ci_gates._tip("master") == TIP
+        assert seen == [["git", "rev-parse", "origin/master"]]
+        printed["out"] = "fatal: ambiguous argument\n"
+        with pytest.raises(ci_gates.Refused):
+            ci_gates._tip("master")
