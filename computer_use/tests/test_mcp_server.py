@@ -212,6 +212,20 @@ class TestClickNamesTheActiveWindow:
     def _window(title="PowerShell", app="powershell.exe"):
         return ForegroundWindow(app_name=app, title=title, x=0, y=0, width=10, height=10)
 
+    @pytest.fixture(autouse=True)
+    def _not_macos(self, monkeypatch):
+        import computer_use.mcp_server as mod
+
+        monkeypatch.setattr(mod.sys, "platform", "win32")
+
+    def test_macos_is_not_asked(self, mock_engine, monkeypatch):
+        """Asking there can open a system permission prompt over the next target."""
+        import computer_use.mcp_server as mod
+
+        monkeypatch.setattr(mod.sys, "platform", "darwin")
+        assert mod.click(500, 300).endswith("(500, 300)")
+        mock_engine.get_foreground_window.assert_not_called()
+
     @pytest.mark.parametrize("name", ["click", "double_click", "right_click"])
     def test_result_names_the_window(self, mock_engine, name):
         import computer_use.mcp_server as mod

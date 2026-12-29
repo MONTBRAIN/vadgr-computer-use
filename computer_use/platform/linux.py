@@ -1007,9 +1007,11 @@ class EvdevActionExecutor(_WaylandActionExecutor):
         """Move cursor using absolute coordinates."""
         ax = int(x * self._abs_max_x / self._screen_w)
         ay = int(y * self._abs_max_y / self._screen_h)
-        self._mouse.write(ecodes.EV_ABS, ecodes.ABS_X, ax)
-        self._mouse.write(ecodes.EV_ABS, ecodes.ABS_Y, ay)
-        self._mouse.write(ecodes.EV_SYN, ecodes.SYN_REPORT, 0)
+        # As in the uinput backend: the kernel drops a repeated absolute value.
+        for px, py in ((ax ^ 1, ay ^ 1), (ax, ay)):
+            self._mouse.write(ecodes.EV_ABS, ecodes.ABS_X, px)
+            self._mouse.write(ecodes.EV_ABS, ecodes.ABS_Y, py)
+            self._mouse.write(ecodes.EV_SYN, ecodes.SYN_REPORT, 0)
 
     def _move_rel(self, x: int, y: int) -> None:
         """Move cursor using reset-to-origin + relative movement."""

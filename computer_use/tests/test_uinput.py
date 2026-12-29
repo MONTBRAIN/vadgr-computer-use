@@ -48,13 +48,26 @@ class TestDeviceEmit:
         fd = FakeFd()
         dev = U.UinputDevice(fd=fd, screen_w=1000, screen_h=1000)
         dev.move_abs(500, 250)  # midpoint x, quarter y -> scaled into 0..32767
-        # two ABS writes + a SYN
         sec = [struct.unpack("llHHi", w) for w in fd.writes]
         xs = [v for (_s, _u, t, c, v) in sec if t == U.EV_ABS and c == U.ABS_X]
         ys = [v for (_s, _u, t, c, v) in sec if t == U.EV_ABS and c == U.ABS_Y]
         assert xs and ys
         assert abs(xs[-1] - 32767 // 2) <= 2
         assert abs(ys[-1] - 32767 // 4) <= 2
+
+    def test_the_same_point_twice_still_reaches_the_kernel(self):
+        """The kernel drops an absolute value equal to the device's last one."""
+        fd = FakeFd()
+        dev = U.UinputDevice(fd=fd, screen_w=1000, screen_h=1000)
+        dev.move_abs(500, 250)
+        first = len(fd.writes)
+        dev.move_abs(500, 250)
+        for code in (U.ABS_X, U.ABS_Y):
+            events = [struct.unpack("llHHi", w)[2:] for w in fd.writes]
+            before = [v for t, c, v in events[:first] if t == U.EV_ABS and c == code]
+            again = [v for t, c, v in events[first:] if t == U.EV_ABS and c == code]
+            assert again[0] != before[-1]
+            assert again[-1] == before[-1] != again[-2]
 
 
 class TestButtonAndKeyMaps:

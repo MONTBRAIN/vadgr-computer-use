@@ -3026,7 +3026,8 @@ source, official Chrome for Testing with a fresh profile, and the matching
 unpacked development extension.
 
 **Action:** Through the public MCP tools, open a tab in an owned window. Close
-that whole window. Call `tabs` with `op=open` and no `window_id`.
+that whole window from the operating system, not with a tool. Call `tabs` with
+`op=open` and no `window_id`. Repeat with one `tabs list` between the two.
 
 **Expected observable and oracle:** The call returns a new tab in a new owned
 window, and `tabs list` shows it. A tab that another live client owns still
@@ -3052,14 +3053,15 @@ that the click made active. An independent foreground window query agrees.
 
 **Cleanup:** Close both owned windows.
 
-**Result:** Not run on Windows, macOS, X11 or Wayland. The exact wheel is owed.
+**Result:** Not run on Windows, WSL, X11 or Wayland. The exact wheel is owed. Not
+applicable on macOS, where the result does not name the window.
 
 ### R12: a click lands on its point when another mouse moves the pointer
 
 **Precondition:** The same wheel and an owned page that records the target and
 the position of every trusted mouse event. The owned window covers both the
 button and the place where the other mouse rests, so a wrong click stays in it.
-On Windows, run inside a Remote Desktop session.
+On Windows and on WSL, run inside a Remote Desktop session.
 
 **Action:** Rest the other mouse away from the button. Through the public MCP
 tools, click the button as the first input after the page loads. Repeat in
@@ -3071,11 +3073,12 @@ at the requested point. A press at another point must come with a tool error,
 never with a success result.
 
 **Evidence:** Every tool call and result, the page's event record, and the
-position of the other mouse.
+position of the other mouse. On a WSL host, also record the hash of the
+deployed Windows helper.
 
 **Cleanup:** Close the owned window and remove its profile.
 
-**Result:** Not run with the exact wheel. macOS, X11 and Wayland need a person
+**Result:** Not run with the exact wheel on Windows or WSL. macOS, X11 and Wayland need a person
 or a second input device to move the pointer, and remain not run until then.
 
 ## Supplementary R03: Linux complete keyboard chords

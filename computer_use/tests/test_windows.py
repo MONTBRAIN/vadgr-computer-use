@@ -7,7 +7,9 @@ Verifies that WindowsActionExecutor:
 """
 
 import contextlib
+import inspect
 import sys
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -221,12 +223,80 @@ class TestPointerMovedByThePerson:
 
         assert _is_real_move(message, flags) is ignored
 
-    def test_the_hold_ends_and_leaves_no_thread(self):
+    def test_the_hold_really_installs_and_leaves_no_thread(self):
         from computer_use.platform.windows import _PointerHold
 
         with _PointerHold() as hold:
             assert hold._thread.is_alive()
+            assert hold.hook
         assert not hold._thread.is_alive()
+
+    def test_a_late_thread_never_installs_the_hook(self, monkeypatch):
+        """A hook installed after the hold ended would freeze the mouse."""
+        from computer_use.platform import windows as mod
+
+        gate = threading.Event()
+        real = mod._hooks
+
+        class Slow:
+            def PeekMessageW(self, *args):
+                gate.wait(5)
+                return real.PeekMessageW(*args)
+
+            def SetWindowsHookExW(self, *_args):
+                raise AssertionError("installed after the hold ended")
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+        monkeypatch.setattr(mod, "_hooks", Slow())
+        monkeypatch.setattr(mod, "_HOLD_WAIT_SECONDS", 0.02)
+        with mod._PointerHold() as hold:
+            pass
+        gate.set()
+        hold._thread.join(2)
+        assert not hold._thread.is_alive()
+        assert not hold.hook
+
+    def test_a_move_after_a_good_click_is_not_an_error(self, sent):
+        from computer_use.platform import windows as mod
+
+        user32 = self.user32
+
+        class Hold:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                user32.pointer = (900, 100)
+
+        mod._PointerHold = Hold  # the fixture restores the original
+        Cls, _, _ = _import_windows_module()
+        Cls().click(400, 300)
+        assert len(sent) == 1
+
+    def test_the_wsl_helper_uses_the_same_hold(self):
+        """The helper is one standalone file, so it carries its own copy."""
+        from computer_use.bridge import daemon
+        from computer_use.platform import windows as mod
+
+        for name in ("_PointerHold", "_is_real_move"):
+            assert inspect.getsource(getattr(daemon, name)) == inspect.getsource(getattr(mod, name))
+
+    @pytest.mark.parametrize("action", ["click", "double_click"])
+    def test_the_wsl_helper_holds_the_mouse_and_checks_the_point(self, sent, monkeypatch, action):
+        from computer_use.bridge import daemon
+        from computer_use.platform import windows as mod
+
+        monkeypatch.setattr(daemon, "user32", self.user32)
+        monkeypatch.setattr(daemon, "_PointerHold", mod._PointerHold)
+        monkeypatch.setattr(daemon.time, "sleep", lambda _s: None)
+        sender = daemon.InputSender()
+        getattr(sender, action)(400, 300, natural=False)
+        assert self.user32.held_during_input == [True]
+        self.user32.pulled_to = (7, 8)
+        with pytest.raises(RuntimeError, match=r"7, 8.*screenshot"):
+            getattr(sender, action)(400, 300, natural=False)
 
     def test_the_visible_movement_stays(self, sent):
         Cls, _, _ = _import_windows_module()

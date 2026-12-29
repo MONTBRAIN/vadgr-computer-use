@@ -92,9 +92,13 @@ class UinputDevice:
     def move_abs(self, x: int, y: int) -> None:
         ax = int(max(0, min(x, self._screen_w)) * ABS_MAX / self._screen_w)
         ay = int(max(0, min(y, self._screen_h)) * ABS_MAX / self._screen_h)
-        self.emit(EV_ABS, ABS_X, ax)
-        self.emit(EV_ABS, ABS_Y, ay)
-        self.syn()
+        # The kernel drops a value equal to this device's last one, even when
+        # another mouse moved the pointer since. A neighbour value goes first, so
+        # the real one always arrives. One unit is less than a pixel.
+        for px, py in ((ax ^ 1, ay ^ 1), (ax, ay)):
+            self.emit(EV_ABS, ABS_X, px)
+            self.emit(EV_ABS, ABS_Y, py)
+            self.syn()
 
     def button(self, code: int, pressed: bool) -> None:
         self.emit(EV_KEY, code, 1 if pressed else 0)

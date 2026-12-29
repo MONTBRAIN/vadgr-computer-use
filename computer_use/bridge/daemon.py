@@ -161,6 +161,95 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.wintypes.DWORD), ("union", INPUT_UNION)]
 
 
+class _MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("pt", ctypes.wintypes.POINT),
+        ("mouseData", ctypes.wintypes.DWORD),
+        ("flags", ctypes.wintypes.DWORD),
+        ("time", ctypes.wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+_HOOKPROC = ctypes.WINFUNCTYPE(
+    ctypes.c_ssize_t,
+    ctypes.c_int,
+    ctypes.wintypes.WPARAM,
+    ctypes.POINTER(_MSLLHOOKSTRUCT),
+)
+# A separate handle, so these signatures do not change the shared user32.
+_hooks = ctypes.WinDLL("user32")
+_hooks.SetWindowsHookExW.argtypes = [
+    ctypes.c_int,
+    _HOOKPROC,
+    ctypes.wintypes.HINSTANCE,
+    ctypes.wintypes.DWORD,
+]
+_hooks.SetWindowsHookExW.restype = ctypes.wintypes.HHOOK
+_hooks.UnhookWindowsHookEx.argtypes = [ctypes.wintypes.HHOOK]
+_hooks.CallNextHookEx.argtypes = [
+    ctypes.wintypes.HHOOK,
+    ctypes.c_int,
+    ctypes.wintypes.WPARAM,
+    ctypes.POINTER(_MSLLHOOKSTRUCT),
+]
+_hooks.CallNextHookEx.restype = ctypes.c_ssize_t
+_HOLD_WAIT_SECONDS = 1
+
+
+def _is_real_move(message: int, flags: int) -> bool:
+    """Tell a move of the real or remote mouse from one that a program sent."""
+    return message == 0x0200 and not flags & 0x01  # WM_MOUSEMOVE, LLMHF_INJECTED
+
+
+class _PointerHold:
+    """Ignore moves of the real mouse while this is open.
+
+    Buttons, the wheel and the keyboard still work. If Windows refuses the hook,
+    input is sent without it, and the click still checks where it landed.
+    """
+
+    def __enter__(self):
+        self.hook = None
+        self._thread_id = 0
+        self._closed = False
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        self._ready.wait(_HOLD_WAIT_SECONDS)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        # The order matters. A late thread sets its id and then reads _closed, so
+        # it either sees the flag or receives WM_QUIT. It never keeps the hook.
+        self._closed = True
+        _hooks.PostThreadMessageW(self._thread_id, 0x0012, 0, 0)
+        self._thread.join(_HOLD_WAIT_SECONDS)
+
+    def _run(self) -> None:
+        @_HOOKPROC
+        def on_mouse(code, message, info):
+            if code >= 0 and _is_real_move(message, info.contents.flags):
+                return 1
+            return _hooks.CallNextHookEx(None, code, message, info)
+
+        msg = ctypes.wintypes.MSG()
+        # Create the message queue first, so WM_QUIT cannot arrive before it.
+        _hooks.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._thread_id = threading.get_native_id()
+        if self._closed:
+            return
+        self.hook = _hooks.SetWindowsHookExW(14, on_mouse, None, 0)  # WH_MOUSE_LL
+        self._ready.set()
+        if not self.hook:
+            logger.warning("Windows refused the mouse hook; another mouse can move a click")
+            return
+        # A held mouse must never outlive a stuck caller: WM_TIMER also ends it.
+        _hooks.SetTimer(None, 0, 2000, None)
+        while _hooks.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0 and msg.message != 0x0113:
+            pass
+        _hooks.UnhookWindowsHookEx(self.hook)
+
+
 def _send_key_event(vk, down=True):
     inp = INPUT()
     inp.type = INPUT_KEYBOARD
@@ -477,6 +566,26 @@ class InputSender:
             return MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
         return MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
 
+    def _send_held(self, inputs):
+        """Send events in one call while moves of the real mouse are ignored."""
+        with _PointerHold():
+            sent = user32.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT))
+            landed = self._get_cursor_pos()
+        if sent != len(inputs):
+            raise RuntimeError(
+                f"Windows accepted {sent} of {len(inputs)} mouse events. A window with "
+                "higher privileges, or the lock screen, can block input."
+            )
+        return landed
+
+    def _check_landed(self, landed, x, y):
+        if max(abs(landed[0] - x), abs(landed[1] - y)) > 2:
+            raise RuntimeError(
+                f"The pointer was at ({landed[0]}, {landed[1]}) instead of ({x}, {y}), so the "
+                "click may have landed there. Another mouse can move it, or the point is "
+                "outside the screen. Take a screenshot before you try again."
+            )
+
     @staticmethod
     def _get_cursor_pos():
         """Get current cursor position in physical pixels."""
@@ -516,50 +625,22 @@ class InputSender:
             self._instant_move(x, y)
 
     def click(self, x, y, button="left", natural=True):
-        down_flag, up_flag = self._button_flags(button)
+        self._press(x, y, self._button_flags(button), natural)
 
+    def double_click(self, x, y, natural=True):
+        self._press(x, y, (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) * 2, natural)
+
+    def _press(self, x, y, flags, natural):
         if natural:
             # Approach target with smooth movement
             self.smooth_move(x, y)
             time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
             # Slight click offset (humans don't hit pixel-perfect center)
-            offset_x = x + int(random.gauss(0, 2))
-            offset_y = y + int(random.gauss(0, 2))
-            abs_x, abs_y = self._normalize(offset_x, offset_y)
-        else:
-            abs_x, abs_y = self._normalize(x, y)
-
-        # Atomic click: move + down + up
-        inputs = (INPUT * 3)()
-        inputs[0] = self._make_move_input(abs_x, abs_y)
-        inputs[1] = self._make_button_input(down_flag)
-        inputs[2] = self._make_button_input(up_flag)
-        sent = user32.SendInput(3, ctypes.byref(inputs), ctypes.sizeof(INPUT))
-        if sent != 3:
-            logger.warning("SendInput click returned %d (expected 3)", sent)
-
-    def double_click(self, x, y, natural=True):
-        if natural:
-            self.smooth_move(x, y)
-            time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
-            offset_x = x + int(random.gauss(0, 2))
-            offset_y = y + int(random.gauss(0, 2))
-            abs_x, abs_y = self._normalize(offset_x, offset_y)
-        else:
-            abs_x, abs_y = self._normalize(x, y)
-
-        # Atomic: move + down + up + down + up
-        inputs = (INPUT * 5)()
-        inputs[0] = self._make_move_input(abs_x, abs_y)
-        inputs[1] = self._make_button_input(MOUSEEVENTF_LEFTDOWN)
-        inputs[2] = self._make_button_input(MOUSEEVENTF_LEFTUP)
-        # Inter-click delay for double-click (80-150ms like a human)
-        time.sleep(0.08 + random.random() * 0.07)
-        inputs[3] = self._make_button_input(MOUSEEVENTF_LEFTDOWN)
-        inputs[4] = self._make_button_input(MOUSEEVENTF_LEFTUP)
-        sent = user32.SendInput(5, ctypes.byref(inputs), ctypes.sizeof(INPUT))
-        if sent != 5:
-            logger.warning("SendInput double_click returned %d (expected 5)", sent)
+            x += int(random.gauss(0, 2))
+            y += int(random.gauss(0, 2))
+        moves = [self._make_move_input(*self._normalize(x, y))]
+        events = moves + [self._make_button_input(flag) for flag in flags]
+        self._check_landed(self._send_held((INPUT * len(events))(*events)), x, y)
 
     def type_text(self, text):
         """Type text via clipboard paste (Ctrl+V).
@@ -703,9 +784,7 @@ class InputSender:
         inputs = (INPUT * 2)()
         inputs[0] = self._make_move_input(abs_x, abs_y)
         inputs[1] = self._make_button_input(MOUSEEVENTF_WHEEL, data=amount * 120)
-        sent = user32.SendInput(2, ctypes.byref(inputs), ctypes.sizeof(INPUT))
-        if sent != 2:
-            logger.warning("SendInput scroll returned %d (expected 2)", sent)
+        self._send_held(inputs)
 
     def drag(self, start_x, start_y, end_x, end_y, duration=0.5,
              natural=True):
@@ -720,7 +799,7 @@ class InputSender:
         inputs = (INPUT * 2)()
         inputs[0] = self._make_move_input(abs_sx, abs_sy)
         inputs[1] = self._make_button_input(MOUSEEVENTF_LEFTDOWN)
-        user32.SendInput(2, ctypes.byref(inputs), ctypes.sizeof(INPUT))
+        self._send_held(inputs)
 
         if natural:
             # Use WindMouse path for the drag trajectory
@@ -743,9 +822,11 @@ class InputSender:
                 self._instant_move(cx, cy)
                 time.sleep(sleep_time)
 
-        # Release
-        inp = self._make_button_input(MOUSEEVENTF_LEFTUP)
-        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+        # Release at the end point
+        inputs = (INPUT * 2)()
+        inputs[0] = self._make_move_input(*self._normalize(end_x, end_y))
+        inputs[1] = self._make_button_input(MOUSEEVENTF_LEFTUP)
+        self._send_held(inputs)
 
 
 class BridgeDaemon:

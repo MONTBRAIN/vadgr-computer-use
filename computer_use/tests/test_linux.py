@@ -698,10 +698,11 @@ class TestEvdevActionExecutor:
         calls = ex._mouse.write.call_args_list
         abs_x_call = [c for c in calls if c[0][0] == ecodes.EV_ABS and c[0][1] == ecodes.ABS_X]
         abs_y_call = [c for c in calls if c[0][0] == ecodes.EV_ABS and c[0][1] == ecodes.ABS_Y]
-        assert len(abs_x_call) == 1
-        assert len(abs_y_call) == 1
+        # A neighbour value goes first, because the kernel drops a repeated one.
+        assert len(abs_x_call) == len(abs_y_call) == 2
+        assert abs_x_call[0][0][2] != abs_x_call[1][0][2]
         # Center of 1920 screen on 0-32767 range should be ~16383
-        assert abs(abs_x_call[0][0][2] - 16383) < 2
+        assert abs(abs_x_call[-1][0][2] - 16383) < 2
 
     def test_raw_move_updates_tracker(self):
         ex = self._make_executor()

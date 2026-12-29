@@ -323,6 +323,10 @@ def _with_active_window(result: str) -> str:
     target visible at once. It is extra information: failing to read it never
     turns a click that happened into an error.
     """
+    if sys.platform == "darwin":
+        # Reading it there goes through System Events, which can open a system
+        # permission prompt on top of the next target.
+        return result
     _time_module.sleep(_CLICK_SETTLE_SECONDS)
     try:
         window = _get_engine().get_foreground_window()

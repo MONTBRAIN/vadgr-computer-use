@@ -535,6 +535,13 @@ class TestOpenAfterTheWindowWasClosed:
         fake = self._bridge(gone, live_tabs=[8])
         assert T.tabs(op="open", bridge=fake)["created"] is True
 
+    def test_open_recovers_when_the_browser_names_the_closed_window(self):
+        """Nobody listed the tabs since the user closed it, so the browser refuses."""
+        gone = BrowserError(BrowserErrorCode.OP_FAILED, "No window with id: 5.")
+        fake = self._bridge(gone, live_tabs=[8])
+        assert T.tabs(op="open", bridge=fake)["created"] is True
+        assert self._asked_for_a_new_window(fake)
+
     @pytest.mark.parametrize(
         ("message", "live_tabs"),
         [

@@ -597,7 +597,10 @@ def _refused_for_a_closed_target(b: BrowserBridge, err: BrowserError) -> bool:
     target nobody owns. A target that still exists, or that another live client
     owns, is a real refusal and stays one.
     """
-    named = re.search(r"\b(tab|window) (\d+) is owned by another browser client none\b", str(err))
+    # The broker words it the first way after a list, the browser the second way.
+    named = re.search(
+        r"\b(tab|window) (\d+) is owned by another browser client none\b", str(err)
+    ) or re.search(r"\bNo (tab|window) with id: (\d+)", str(err))
     if named is None:
         return False
     try:

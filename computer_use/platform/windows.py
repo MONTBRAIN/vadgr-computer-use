@@ -91,6 +91,7 @@ if sys.platform == "win32":
         ctypes.POINTER(_MSLLHOOKSTRUCT),
     ]
     _hooks.CallNextHookEx.restype = ctypes.c_ssize_t
+    _HOLD_WAIT_SECONDS = 1
 
     # Input event constants
     INPUT_MOUSE = 0
@@ -294,17 +295,21 @@ class _PointerHold:
     """
 
     def __enter__(self):
+        self.hook = None
         self._thread_id = 0
+        self._closed = False
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        self._ready.wait(1)
+        self._ready.wait(_HOLD_WAIT_SECONDS)
         return self
 
     def __exit__(self, *_exc) -> None:
-        # WM_QUIT ends the message loop, and the thread then removes its hook.
+        # The order matters. A late thread sets its id and then reads _closed, so
+        # it either sees the flag or receives WM_QUIT. It never keeps the hook.
+        self._closed = True
         _hooks.PostThreadMessageW(self._thread_id, 0x0012, 0, 0)
-        self._thread.join(1)
+        self._thread.join(_HOLD_WAIT_SECONDS)
 
     def _run(self) -> None:
         @_HOOKPROC
@@ -316,13 +321,19 @@ class _PointerHold:
         msg = ctypes.wintypes.MSG()
         # Create the message queue first, so WM_QUIT cannot arrive before it.
         _hooks.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
-        self._thread_id = kernel32.GetCurrentThreadId()
-        hook = _hooks.SetWindowsHookExW(14, on_mouse, None, 0)  # WH_MOUSE_LL
+        self._thread_id = threading.get_native_id()
+        if self._closed:
+            return
+        self.hook = _hooks.SetWindowsHookExW(14, on_mouse, None, 0)  # WH_MOUSE_LL
         self._ready.set()
-        while _hooks.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        if not self.hook:
+            logger.warning("Windows refused the mouse hook; another mouse can move a click")
+            return
+        # A held mouse must never outlive a stuck caller: WM_TIMER also ends it.
+        _hooks.SetTimer(None, 0, 2000, None)
+        while _hooks.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0 and msg.message != 0x0113:
             pass
-        if hook:
-            _hooks.UnhookWindowsHookEx(hook)
+        _hooks.UnhookWindowsHookEx(self.hook)
 
 
 class WindowsActionExecutor(ActionExecutor):
@@ -339,13 +350,15 @@ class WindowsActionExecutor(ActionExecutor):
         width, height = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
         return -(-(x - left) * 65536 // width), -(-(y - top) * 65536 // height)
 
-    def _send_at(self, x: int, y: int, *flags: int, data: int = 0) -> None:
+    def _send_at(self, x: int, y: int, *flags: int, data: int = 0) -> tuple[int, int]:
         """Move to a point and send button or wheel events there, as one input.
 
         The person can move the pointer between two calls, and a remote desktop
         client does so on its own. One SendInput call is not enough: another program's
         hook can make it last 30 ms, and a real move can land between our move
         and our press. So moves of the real mouse are ignored while it runs.
+
+        Return where the pointer was, read before the real mouse can move again.
         """
         if sys.platform != "win32":
             raise ActionError("WindowsActionExecutor requires Windows")
@@ -359,11 +372,13 @@ class WindowsActionExecutor(ActionExecutor):
             inputs[-1].union.mi.mouseData = data
         with _PointerHold():
             sent = user32.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT))
+            landed = self._pointer()
         if sent != len(inputs):
             raise ActionError(
                 f"Windows accepted {sent} of {len(inputs)} mouse events. A window with "
                 "higher privileges, or the lock screen, can block input."
             )
+        return landed
 
     def _raw_move(self, x: int, y: int) -> None:
         """Low-level SetCursorPos. Used as the primitive for smooth_move."""
@@ -384,13 +399,12 @@ class WindowsActionExecutor(ActionExecutor):
         """Press at a point, then make sure that the pointer was there."""
         self.move_mouse(x, y)
         time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
-        self._send_at(x, y, *flags)
-        landed = self._pointer()
+        landed = self._send_at(x, y, *flags)
         if max(abs(landed[0] - x), abs(landed[1] - y)) > 2:
             raise ActionError(
-                f"Another mouse moved the pointer to ({landed[0]}, {landed[1]}) during the "
-                f"click at ({x}, {y}), so the click may have landed there. Take a "
-                "screenshot before you try again."
+                f"The pointer was at ({landed[0]}, {landed[1]}) instead of ({x}, {y}), so the "
+                "click may have landed there. Another mouse can move it, or the point is "
+                "outside the screen. Take a screenshot before you try again."
             )
 
     def click(self, x: int, y: int, button: str = "left") -> None:
