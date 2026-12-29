@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from PIL import Image as PILImage
 
-from computer_use.core.types import Platform, ScreenState
+from computer_use.core.types import ForegroundWindow, Platform, ScreenState
 
 pytestmark = pytest.mark.usefixtures("schema_six_typing_runtime")
 
@@ -197,6 +197,52 @@ class TestCoordinateScaling:
         self._set_scale(1.0, 1.0)
         click(500, 300)
         mock_engine.click.assert_called_once_with(500, 300)
+
+
+class TestClickNamesTheActiveWindow:
+    """A click lands on whatever is on top, so its result says what that was."""
+
+    @pytest.fixture(autouse=True)
+    def _no_wait(self, monkeypatch):
+        import computer_use.mcp_server as mod
+
+        monkeypatch.setattr(mod, "_CLICK_SETTLE_SECONDS", 0)
+
+    @staticmethod
+    def _window(title="PowerShell", app="powershell.exe"):
+        return ForegroundWindow(app_name=app, title=title, x=0, y=0, width=10, height=10)
+
+    @pytest.mark.parametrize("name", ["click", "double_click", "right_click"])
+    def test_result_names_the_window(self, mock_engine, name):
+        import computer_use.mcp_server as mod
+
+        mock_engine.get_foreground_window.return_value = self._window()
+        result = getattr(mod, name)(500, 300)
+        assert "(500, 300)" in result
+        assert result.endswith('Active window: "PowerShell" (powershell.exe)')
+
+    def test_the_window_is_read_after_the_click(self, mock_engine):
+        from computer_use.mcp_server import click
+
+        mock_engine.get_foreground_window.return_value = self._window()
+        click(1, 2)
+        names = [c[0] for c in mock_engine.method_calls]
+        assert names.index("click") < names.index("get_foreground_window")
+
+    @pytest.mark.parametrize("answer", [None, RuntimeError("no window service")])
+    def test_an_unknown_window_never_fails_the_click(self, mock_engine, answer):
+        from computer_use.mcp_server import click
+
+        mock_engine.get_foreground_window.side_effect = [answer]
+        assert click(500, 300) == "Clicked at (500, 300)"
+
+    def test_a_title_stays_one_short_line(self, mock_engine):
+        from computer_use.mcp_server import click
+
+        mock_engine.get_foreground_window.return_value = self._window("a\nb" + "x" * 300, "")
+        result = click(5, 6)
+        assert "\n" not in result
+        assert len(result) < 130
 
 
 class TestMouseTools:

@@ -22,6 +22,7 @@ masked), so the guidance actually reaches the model.
 from __future__ import annotations
 
 import math
+import re
 import secrets
 import sys
 import time
@@ -578,7 +579,35 @@ def tabs(
     try:
         return b.send("tabs", **params)
     except BrowserError as err:
+        if op == "open" and window_id is None and _refused_for_a_closed_target(b, err):
+            # Opening a tab names a new target, so a closed old one is no reason
+            # to refuse. Take an owned window and open the tab there, once.
+            try:
+                b.send("use_target", mode="owned")
+                return b.send("tabs", **params)
+            except BrowserError as retry_err:
+                err = retry_err
         _raise_tool_error(err)
+
+
+def _refused_for_a_closed_target(b: BrowserBridge, err: BrowserError) -> bool:
+    """True only when the refusal names an unowned tab or window that is gone.
+
+    A user who closes the window an agent works in leaves the agent holding a
+    target nobody owns. A target that still exists, or that another live client
+    owns, is a real refusal and stays one.
+    """
+    named = re.search(r"\b(tab|window) (\d+) is owned by another browser client none\b", str(err))
+    if named is None:
+        return False
+    try:
+        listed = b.send("tabs", op="list").get("windows", [])
+    except BrowserError:
+        return False
+    scope, target_id = named[1], int(named[2])
+    if scope == "window":
+        return all(int(w["window_id"]) != target_id for w in listed)
+    return all(int(t["tab_id"]) != target_id for w in listed for t in w.get("tabs", []))
 
 
 def profiles(

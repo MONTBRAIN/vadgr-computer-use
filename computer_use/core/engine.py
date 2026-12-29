@@ -23,7 +23,7 @@ import logging
 from computer_use.core.actions import ActionExecutor
 from computer_use.core.errors import PlatformNotSupportedError
 from computer_use.core.screenshot import ScreenCapture
-from computer_use.core.types import Platform, Region, ScreenState
+from computer_use.core.types import ForegroundWindow, Platform, Region, ScreenState
 from computer_use.platform.base import PlatformBackend
 from computer_use.platform.detect import detect_platform, get_backend
 
@@ -137,6 +137,10 @@ class ComputerUseEngine:
     def get_platform(self) -> Platform:
         """Return the detected platform."""
         return self._platform
+
+    def get_foreground_window(self) -> ForegroundWindow | None:
+        """Return the active window, or None where the platform cannot say."""
+        return self._backend.get_foreground_window()
 
     def get_platform_info(self) -> dict:
         """Return platform info, including the structured tier's capability."""

@@ -495,6 +495,86 @@ class TestTabsOpGroup:
         assert "closed" in str(ei.value)
 
 
+class TestOpenAfterTheWindowWasClosed:
+    """The user can close the window an agent works in; a new tab still opens."""
+
+    GONE = "tab 7 is owned by another browser client none"
+
+    @staticmethod
+    def _bridge(error, live_tabs, retry=None):
+        """Refuse the first open with `error`, then answer with `retry`."""
+        answers = [error, retry or {"window_id": 2, "tab_id": 9, "created": True}]
+
+        def tabs(**params):
+            if params["op"] == "list":
+                return {"windows": [{"window_id": 1, "tabs": [{"tab_id": t} for t in live_tabs]}]}
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return FakeBridge(responses={"tabs": tabs, "use_target": {"window_id": 2}})
+
+    @staticmethod
+    def _conflict(message):
+        return BrowserError(BrowserErrorCode.TARGET_OWNED, message)
+
+    @staticmethod
+    def _asked_for_a_new_window(fake):
+        return ("use_target", {"mode": "owned"}) in fake.calls
+
+    def test_open_recovers_when_the_named_tab_no_longer_exists(self):
+        fake = self._bridge(self._conflict(self.GONE), live_tabs=[8])
+        out = T.tabs(op="open", bridge=fake, url="https://x", background=False)
+        assert out == {"window_id": 2, "tab_id": 9, "created": True}
+        assert self._asked_for_a_new_window(fake)
+        assert fake.calls[-1] == ("tabs", {"op": "open", "url": "https://x", "background": False})
+
+    def test_open_recovers_when_the_named_window_no_longer_exists(self):
+        gone = self._conflict("window 5 is owned by another browser client none")
+        fake = self._bridge(gone, live_tabs=[8])
+        assert T.tabs(op="open", bridge=fake)["created"] is True
+
+    @pytest.mark.parametrize(
+        ("message", "live_tabs"),
+        [
+            pytest.param(GONE, [7], id="the tab still exists"),
+            pytest.param(
+                "tab 7 is owned by another browser client abc123", [8], id="another live client"
+            ),
+            pytest.param(
+                "window 1 is owned by another browser client none", [8], id="the window still exists"
+            ),
+        ],
+    )
+    def test_a_real_ownership_refusal_stays_a_refusal(self, message, live_tabs):
+        fake = self._bridge(self._conflict(message), live_tabs=live_tabs)
+        with pytest.raises(ToolError):
+            T.tabs(op="open", bridge=fake)
+        assert not self._asked_for_a_new_window(fake)
+
+    def test_an_explicit_window_is_never_replaced(self):
+        fake = self._bridge(self._conflict(self.GONE), live_tabs=[8])
+        with pytest.raises(ToolError):
+            T.tabs(op="open", bridge=fake, window_id=5)
+        assert not self._asked_for_a_new_window(fake)
+
+    def test_a_lost_client_identity_still_needs_an_explicit_target(self):
+        lost = BrowserError(BrowserErrorCode.TARGET_LOST, "identity is no longer valid")
+        fake = self._bridge(lost, live_tabs=[8])
+        with pytest.raises(ToolError):
+            T.tabs(op="open", bridge=fake)
+        assert not self._asked_for_a_new_window(fake)
+
+    def test_a_second_refusal_is_reported_and_not_retried_again(self):
+        fake = self._bridge(
+            self._conflict(self.GONE), live_tabs=[8], retry=self._conflict("window 2 is orphaned")
+        )
+        with pytest.raises(ToolError, match="window 2"):
+            T.tabs(op="open", bridge=fake)
+        assert sum(call[1].get("op") == "open" for call in fake.calls) == 2
+
+
 class TestWindowsOpGroup:
     def test_list_sends_only_the_sub_op(self):
         out = {"windows": [{"window_id": 42, "owned": True, "tab_count": 1}]}

@@ -3013,6 +3013,71 @@ Repeat the failed public path before diagnosis. Add a regression, rebuild and
 reinstall, record the new identity and rerun the entire affected cell.
 Retain failed and fixed boundaries. Shared changes invalidate earlier host results.
 
+## Supplementary R10 to R12: clicks and closed windows
+
+These regressions cover the pixel click on every platform and one browser
+recovery. They change no tool schema and do not qualify the package profiles or
+the signed lifecycle. Serialize every cell that moves the pointer.
+
+### R10: a tab opens after the client's window was closed
+
+**Precondition:** A noneditable development wheel from the exact committed
+source, official Chrome for Testing with a fresh profile, and the matching
+unpacked development extension.
+
+**Action:** Through the public MCP tools, open a tab in an owned window. Close
+that whole window. Call `tabs` with `op=open` and no `window_id`.
+
+**Expected observable and oracle:** The call returns a new tab in a new owned
+window, and `tabs list` shows it. A tab that another live client owns still
+returns the ownership refusal.
+
+**Evidence:** Every tool call and result, and the final `tabs list`.
+
+**Cleanup:** Close the owned browser and remove its profile.
+
+**Result:** Not run. The exact wheel with Chrome for Testing is owed.
+
+### R11: a click names the window that is active after it
+
+**Precondition:** The same wheel and two owned windows with different titles.
+
+**Action:** Click inside the first window, then inside the second one, with
+`click`, `double_click` and `right_click`.
+
+**Expected observable and oracle:** Each result names the title of the window
+that the click made active. An independent foreground window query agrees.
+
+**Evidence:** Every tool call and result, and the independent query.
+
+**Cleanup:** Close both owned windows.
+
+**Result:** Not run on Windows, macOS, X11 or Wayland. The exact wheel is owed.
+
+### R12: a click lands on its point when another mouse moves the pointer
+
+**Precondition:** The same wheel and an owned page that records the target and
+the position of every trusted mouse event. The owned window covers both the
+button and the place where the other mouse rests, so a wrong click stays in it.
+On Windows, run inside a Remote Desktop session.
+
+**Action:** Rest the other mouse away from the button. Through the public MCP
+tools, click the button as the first input after the page loads. Repeat in
+three new windows, then click the same button twice after the pointer was moved
+away between the two clicks.
+
+**Expected observable and oracle:** The page records every press on the button
+at the requested point. A press at another point must come with a tool error,
+never with a success result.
+
+**Evidence:** Every tool call and result, the page's event record, and the
+position of the other mouse.
+
+**Cleanup:** Close the owned window and remove its profile.
+
+**Result:** Not run with the exact wheel. macOS, X11 and Wayland need a person
+or a second input device to move the pointer, and remain not run until then.
+
 ## Supplementary R03: Linux complete keyboard chords
 
 This regression covers Linux input only. It changes no Windows or macOS input
@@ -3136,7 +3201,7 @@ remain not run for this added assertion.
 
 This regression is separate from the 130 primary profile cells and T01-T77.
 It does not relax their artifact eligibility or browser-only tool boundary.
-Only R01, R02 and R03 may use a non-editable source-only development wheel built
+Only R01, R02, R03 and R10 to R12 may use a non-editable source-only development wheel built
 from an exact clean committed source. It is not a P01/P11 profile artifact and
 cannot prove catalog, signing, adoption, attestation or release qualification.
 

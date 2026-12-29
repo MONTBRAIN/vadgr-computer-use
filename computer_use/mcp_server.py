@@ -310,6 +310,32 @@ def screenshot_region(x: int, y: int, width: int, height: int, format: str = "jp
     return Image(data=data, format=image_format)
 
 
+# The window manager activates a clicked window a moment after the click returns.
+_CLICK_SETTLE_SECONDS = 0.15
+_MAX_WINDOW_TITLE = 80
+
+
+def _with_active_window(result: str) -> str:
+    """Add the active window to a click's result.
+
+    A click lands on whatever is on top at that point, which is not always the
+    window in the last screenshot. Naming the active window makes a covered
+    target visible at once. It is extra information: failing to read it never
+    turns a click that happened into an error.
+    """
+    _time_module.sleep(_CLICK_SETTLE_SECONDS)
+    try:
+        window = _get_engine().get_foreground_window()
+    except Exception:
+        logger.debug("active window unavailable after a click", exc_info=True)
+        return result
+    if window is None:
+        return result
+    title = " ".join(window.title.split())[:_MAX_WINDOW_TITLE]
+    app = f" ({window.app_name})" if window.app_name else ""
+    return f'{result}. Active window: "{title}"{app}'
+
+
 @mcp.tool()
 @tool(name="click", tier=Tier.TWO, risk=Risk.MEDIUM)
 def click(x: int, y: int) -> str:
@@ -317,11 +343,12 @@ def click(x: int, y: int) -> str:
 
     Always take a screenshot() first to confirm the target element's position.
     After clicking, take another screenshot() to verify the click landed
-    correctly. Aim for the center of the target element.
+    correctly. Aim for the center of the target element. The result names the
+    active window: if it is not the one you meant, another window was on top.
     """
     engine = _get_engine()
     engine.click(*_to_real(x, y))
-    return f"Clicked at ({x}, {y})"
+    return _with_active_window(f"Clicked at ({x}, {y})")
 
 
 @mcp.tool()
@@ -330,7 +357,7 @@ def double_click(x: int, y: int) -> str:
     """Double-click at screen coordinates."""
     engine = _get_engine()
     engine.double_click(*_to_real(x, y))
-    return f"Double-clicked at ({x}, {y})"
+    return _with_active_window(f"Double-clicked at ({x}, {y})")
 
 
 @mcp.tool()
@@ -339,7 +366,7 @@ def right_click(x: int, y: int) -> str:
     """Right-click at screen coordinates."""
     engine = _get_engine()
     engine.right_click(*_to_real(x, y))
-    return f"Right-clicked at ({x}, {y})"
+    return _with_active_window(f"Right-clicked at ({x}, {y})")
 
 
 @mcp.tool()

@@ -21,6 +21,7 @@ import logging
 import random
 import struct
 import sys
+import threading
 import time
 
 from computer_use.core.actions import ActionExecutor, consume_typing_plan
@@ -34,7 +35,6 @@ from computer_use.core.smooth_move import (
     PRE_CLICK_RAND,
     PRE_DRAG_BASE,
     PRE_DRAG_RAND,
-    CursorTracker,
     generate_delays,
     smooth_move,
     windmouse_path,
@@ -59,6 +59,39 @@ if sys.platform == "win32":
     gdi32 = ctypes.windll.gdi32
     kernel32 = ctypes.windll.kernel32
 
+    class _MSLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("pt", ctypes.wintypes.POINT),
+            ("mouseData", ctypes.wintypes.DWORD),
+            ("flags", ctypes.wintypes.DWORD),
+            ("time", ctypes.wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    _HOOKPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t,
+        ctypes.c_int,
+        ctypes.wintypes.WPARAM,
+        ctypes.POINTER(_MSLLHOOKSTRUCT),
+    )
+    # A separate handle, so these signatures do not change the shared user32.
+    _hooks = ctypes.WinDLL("user32")
+    _hooks.SetWindowsHookExW.argtypes = [
+        ctypes.c_int,
+        _HOOKPROC,
+        ctypes.wintypes.HINSTANCE,
+        ctypes.wintypes.DWORD,
+    ]
+    _hooks.SetWindowsHookExW.restype = ctypes.wintypes.HHOOK
+    _hooks.UnhookWindowsHookEx.argtypes = [ctypes.wintypes.HHOOK]
+    _hooks.CallNextHookEx.argtypes = [
+        ctypes.wintypes.HHOOK,
+        ctypes.c_int,
+        ctypes.wintypes.WPARAM,
+        ctypes.POINTER(_MSLLHOOKSTRUCT),
+    ]
+    _hooks.CallNextHookEx.restype = ctypes.c_ssize_t
+
     # Input event constants
     INPUT_MOUSE = 0
     INPUT_KEYBOARD = 1
@@ -70,6 +103,7 @@ if sys.platform == "win32":
     MOUSEEVENTF_MIDDLEDOWN = 0x0020
     MOUSEEVENTF_MIDDLEUP = 0x0040
     MOUSEEVENTF_WHEEL = 0x0800
+    MOUSEEVENTF_VIRTUALDESK = 0x4000
     MOUSEEVENTF_ABSOLUTE = 0x8000
     KEYEVENTF_KEYUP = 0x0002
     KEYEVENTF_UNICODE = 0x0004
@@ -247,56 +281,128 @@ class WindowsScreenCapture(ScreenCapture):
         return output.getvalue()
 
 
+def _is_real_move(message: int, flags: int) -> bool:
+    """Tell a move of the real or remote mouse from one that a program sent."""
+    return message == 0x0200 and not flags & 0x01  # WM_MOUSEMOVE, LLMHF_INJECTED
+
+
+class _PointerHold:
+    """Ignore moves of the real mouse while this is open.
+
+    Buttons, the wheel and the keyboard still work. If Windows refuses the hook,
+    input is sent without it, and the click still checks where it landed.
+    """
+
+    def __enter__(self):
+        self._thread_id = 0
+        self._ready = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        self._ready.wait(1)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        # WM_QUIT ends the message loop, and the thread then removes its hook.
+        _hooks.PostThreadMessageW(self._thread_id, 0x0012, 0, 0)
+        self._thread.join(1)
+
+    def _run(self) -> None:
+        @_HOOKPROC
+        def on_mouse(code, message, info):
+            if code >= 0 and _is_real_move(message, info.contents.flags):
+                return 1
+            return _hooks.CallNextHookEx(None, code, message, info)
+
+        msg = ctypes.wintypes.MSG()
+        # Create the message queue first, so WM_QUIT cannot arrive before it.
+        _hooks.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+        self._thread_id = kernel32.GetCurrentThreadId()
+        hook = _hooks.SetWindowsHookExW(14, on_mouse, None, 0)  # WH_MOUSE_LL
+        self._ready.set()
+        while _hooks.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            pass
+        if hook:
+            _hooks.UnhookWindowsHookEx(hook)
+
+
 class WindowsActionExecutor(ActionExecutor):
     """Action execution using Win32 SendInput API with smooth mouse movement."""
 
-    def __init__(self):
-        self._tracker = CursorTracker()
+    @staticmethod
+    def _absolute(x: int, y: int) -> tuple[int, int]:
+        """Scale a pixel to the 0..65535 range SendInput uses for the whole desktop.
 
-    def _send_mouse_input(self, flags: int, dx: int = 0, dy: int = 0, data: int = 0):
+        Windows rounds down when it scales back, so this rounds up and the
+        pointer lands on the exact pixel.
+        """
+        left, top = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+        width, height = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+        return -(-(x - left) * 65536 // width), -(-(y - top) * 65536 // height)
+
+    def _send_at(self, x: int, y: int, *flags: int, data: int = 0) -> None:
+        """Move to a point and send button or wheel events there, as one input.
+
+        The person can move the pointer between two calls, and a remote desktop
+        client does so on its own. One SendInput call is not enough: another program's
+        hook can make it last 30 ms, and a real move can land between our move
+        and our press. So moves of the real mouse are ignored while it runs.
+        """
         if sys.platform != "win32":
             raise ActionError("WindowsActionExecutor requires Windows")
-        inp = INPUT()
-        inp.type = INPUT_MOUSE
-        inp.union.mi.dx = dx
-        inp.union.mi.dy = dy
-        inp.union.mi.mouseData = data
-        inp.union.mi.dwFlags = flags
-        inp.union.mi.time = 0
-        inp.union.mi.dwExtraInfo = None
-        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+        move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+        inputs = (INPUT * (1 + len(flags)))()
+        for item, flag in zip(inputs, (move, *flags), strict=True):
+            item.type = INPUT_MOUSE
+            item.union.mi.dwFlags = flag
+        inputs[0].union.mi.dx, inputs[0].union.mi.dy = self._absolute(x, y)
+        if data:
+            inputs[-1].union.mi.mouseData = data
+        with _PointerHold():
+            sent = user32.SendInput(len(inputs), inputs, ctypes.sizeof(INPUT))
+        if sent != len(inputs):
+            raise ActionError(
+                f"Windows accepted {sent} of {len(inputs)} mouse events. A window with "
+                "higher privileges, or the lock screen, can block input."
+            )
 
     def _raw_move(self, x: int, y: int) -> None:
         """Low-level SetCursorPos. Used as the primitive for smooth_move."""
         user32.SetCursorPos(x, y)
-        self._tracker.update(x, y)
+
+    def _pointer(self) -> tuple[int, int]:
+        """Return where the pointer really is, not where it was last sent."""
+        point = ctypes.wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        return point.x, point.y
 
     def move_mouse(self, x: int, y: int) -> None:
         if sys.platform != "win32":
             raise ActionError("WindowsActionExecutor requires Windows")
-        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
+        smooth_move(x, y, self._pointer, self._raw_move)
+
+    def _click_at(self, x: int, y: int, *flags: int) -> None:
+        """Press at a point, then make sure that the pointer was there."""
+        self.move_mouse(x, y)
+        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._send_at(x, y, *flags)
+        landed = self._pointer()
+        if max(abs(landed[0] - x), abs(landed[1] - y)) > 2:
+            raise ActionError(
+                f"Another mouse moved the pointer to ({landed[0]}, {landed[1]}) during the "
+                f"click at ({x}, {y}), so the click may have landed there. Take a "
+                "screenshot before you try again."
+            )
 
     def click(self, x: int, y: int, button: str = "left") -> None:
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
         if button == "left":
-            self._send_mouse_input(MOUSEEVENTF_LEFTDOWN)
-            self._send_mouse_input(MOUSEEVENTF_LEFTUP)
+            self._click_at(x, y, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
         elif button == "right":
-            self._send_mouse_input(MOUSEEVENTF_RIGHTDOWN)
-            self._send_mouse_input(MOUSEEVENTF_RIGHTUP)
+            self._click_at(x, y, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
         elif button == "middle":
-            self._send_mouse_input(MOUSEEVENTF_MIDDLEDOWN)
-            self._send_mouse_input(MOUSEEVENTF_MIDDLEUP)
+            self._click_at(x, y, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)
 
     def double_click(self, x: int, y: int) -> None:
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
-        self._send_mouse_input(MOUSEEVENTF_LEFTDOWN)
-        self._send_mouse_input(MOUSEEVENTF_LEFTUP)
-        time.sleep(0.05)
-        self._send_mouse_input(MOUSEEVENTF_LEFTDOWN)
-        self._send_mouse_input(MOUSEEVENTF_LEFTUP)
+        self._click_at(x, y, *(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) * 2)
 
     def type_text(self, text: str) -> None:
         if sys.platform != "win32":
@@ -367,9 +473,7 @@ class WindowsActionExecutor(ActionExecutor):
             self._send_key_event(vk, down=False)
 
     def scroll(self, x: int, y: int, amount: int) -> None:
-        self._raw_move(x, y)
-        time.sleep(0.05)
-        self._send_mouse_input(MOUSEEVENTF_WHEEL, data=amount * 120)
+        self._send_at(x, y, MOUSEEVENTF_WHEEL, data=amount * 120)
 
     def drag(
         self,
@@ -381,7 +485,7 @@ class WindowsActionExecutor(ActionExecutor):
     ) -> None:
         self.move_mouse(start_x, start_y)
         time.sleep(PRE_DRAG_BASE + random.random() * PRE_DRAG_RAND)
-        self._send_mouse_input(MOUSEEVENTF_LEFTDOWN)
+        self._send_at(start_x, start_y, MOUSEEVENTF_LEFTDOWN)
         path = windmouse_path(
             start_x,
             start_y,
@@ -396,7 +500,7 @@ class WindowsActionExecutor(ActionExecutor):
             self._raw_move(px, py)
             if i < len(delays):
                 time.sleep(delays[i])
-        self._send_mouse_input(MOUSEEVENTF_LEFTUP)
+        self._send_at(end_x, end_y, MOUSEEVENTF_LEFTUP)
 
     def _send_key_event(self, vk: int, down: bool = True):
         inp = INPUT()

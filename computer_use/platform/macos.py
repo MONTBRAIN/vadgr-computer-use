@@ -41,7 +41,6 @@ from computer_use.core.smooth_move import (
     PRE_CLICK_RAND,
     PRE_DRAG_BASE,
     PRE_DRAG_RAND,
-    CursorTracker,
     generate_delays,
     smooth_move,
     windmouse_path,
@@ -346,14 +345,15 @@ class MacOSActionExecutor(ActionExecutor):
         self._keyboard_source = _Quartz.CGEventSourceCreate(_Quartz.kCGEventSourceStatePrivate)
         if self._keyboard_source is None:
             raise ActionError("Unable to create private keyboard event source")
-        self._tracker = CursorTracker()
-        self._sync_tracker_with_system()
 
-    def _sync_tracker_with_system(self) -> None:
+    @staticmethod
+    def _pointer() -> tuple[int, int]:
+        """Return where the pointer really is, not where it was last sent."""
         ev = _Quartz.CGEventCreate(None)
-        if ev is not None:
-            loc = _Quartz.CGEventGetLocation(ev)
-            self._tracker.update(int(loc.x), int(loc.y))
+        if ev is None:
+            return 0, 0
+        loc = _Quartz.CGEventGetLocation(ev)
+        return int(loc.x), int(loc.y)
 
     def _post_mouse(
         self,
@@ -373,11 +373,10 @@ class MacOSActionExecutor(ActionExecutor):
 
     def _raw_move(self, x: int, y: int) -> None:
         self._post_mouse(_Quartz.kCGEventMouseMoved, x, y)
-        self._tracker.update(x, y)
 
     def move_mouse(self, x: int, y: int) -> None:
         _require_accessibility()
-        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
+        smooth_move(x, y, self._pointer, self._raw_move)
 
     def _button_constants(self, button: str):
         if button == "right":
@@ -537,7 +536,6 @@ class MacOSActionExecutor(ActionExecutor):
         delays = generate_delays(len(path), duration)
         for i, (px, py) in enumerate(path):
             self._post_mouse(_Quartz.kCGEventLeftMouseDragged, px, py, btn)
-            self._tracker.update(px, py)
             if i < len(delays):
                 time.sleep(delays[i])
         self._post_mouse(_Quartz.kCGEventLeftMouseUp, end_x, end_y, btn)

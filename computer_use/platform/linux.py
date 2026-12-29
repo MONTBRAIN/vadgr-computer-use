@@ -398,26 +398,40 @@ def _run_xdotool(*args: str) -> str:
 
 
 class LinuxActionExecutor(ActionExecutor):
-    def __init__(self):
-        self._tracker = CursorTracker()
+    """X11 input through xdotool.
+
+    A press goes in the same xdotool command as the move to its own point, so a
+    person who moves the pointer in between does not move the click.
+    """
 
     def _raw_move(self, x: int, y: int) -> None:
         _run_xdotool("mousemove", str(x), str(y))
-        self._tracker.update(x, y)
+
+    @staticmethod
+    def _pointer() -> tuple[int, int]:
+        """Return where the pointer really is, not where it was last sent."""
+        found = dict(
+            line.split("=", 1)
+            for line in _run_xdotool("getmouselocation", "--shell").splitlines()
+            if "=" in line
+        )
+        return int(found.get("X", 0)), int(found.get("Y", 0))
 
     def move_mouse(self, x: int, y: int) -> None:
-        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
+        smooth_move(x, y, self._pointer, self._raw_move)
 
     def click(self, x: int, y: int, button: str = "left") -> None:
         button_num = {"left": "1", "middle": "2", "right": "3"}.get(button, "1")
         self.move_mouse(x, y)
         time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
-        _run_xdotool("click", button_num)
+        _run_xdotool("mousemove", str(x), str(y), "click", button_num)
 
     def double_click(self, x: int, y: int) -> None:
         self.move_mouse(x, y)
         time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
-        _run_xdotool("click", "--repeat", "2", "--delay", "50", "1")
+        _run_xdotool(
+            "mousemove", str(x), str(y), "click", "--repeat", "2", "--delay", "50", "1"
+        )
 
     def type_text(self, text: str) -> None:
         _run_xdotool("type", "--clearmodifiers", text)
@@ -430,10 +444,9 @@ class LinuxActionExecutor(ActionExecutor):
         _run_xdotool("key", "--clearmodifiers", combo)
 
     def scroll(self, x: int, y: int, amount: int) -> None:
-        self._raw_move(x, y)
         button = "4" if amount > 0 else "5"
         for _ in range(abs(amount)):
-            _run_xdotool("click", button)
+            _run_xdotool("mousemove", str(x), str(y), "click", button)
 
     def drag(
         self,
@@ -445,7 +458,7 @@ class LinuxActionExecutor(ActionExecutor):
     ) -> None:
         self.move_mouse(start_x, start_y)
         time.sleep(PRE_DRAG_BASE + random.random() * PRE_DRAG_RAND)
-        _run_xdotool("mousedown", "1")
+        _run_xdotool("mousemove", str(start_x), str(start_y), "mousedown", "1")
         path = windmouse_path(
             start_x,
             start_y,
@@ -460,7 +473,7 @@ class LinuxActionExecutor(ActionExecutor):
             self._raw_move(px, py)
             if i < len(delays):
                 time.sleep(delays[i])
-        _run_xdotool("mouseup", "1")
+        _run_xdotool("mousemove", str(end_x), str(end_y), "mouseup", "1")
 
 
 # ---------------------------------------------------------------------------
@@ -781,10 +794,24 @@ class _WaylandActionExecutor(ActionExecutor):
         self._key_map = _build_evdev_key_map()
         self._btn_map = _build_button_map()
         self._char_map = _build_xkb_char_map()  # layout-aware, None if xkb unavailable
+        # Wayland tells no client where the pointer is. This is only the start of
+        # the visible movement; _aim sends the real target again before a press.
         self._tracker = CursorTracker()
 
     def _key_event(self, keycode: int, down: bool) -> None:
         raise NotImplementedError
+
+    def _raw_move(self, x: int, y: int) -> None:
+        raise NotImplementedError
+
+    def move_mouse(self, x: int, y: int) -> None:
+        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
+
+    def _aim(self, x: int, y: int) -> None:
+        """Move to a point and be there at the moment the caller presses."""
+        self.move_mouse(x, y)
+        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._raw_move(x, y)
 
     def _btn_code(self, button: str) -> int:
         return self._btn_map.get(button, self._btn_map["left"])
@@ -1010,12 +1037,8 @@ class EvdevActionExecutor(_WaylandActionExecutor):
             self._move_rel(x, y)
         self._tracker.update(x, y)
 
-    def move_mouse(self, x: int, y: int) -> None:
-        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
-
     def click(self, x: int, y: int, button: str = "left") -> None:
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._aim(x, y)
         btn = self._btn_code(button)
         self._mouse.write(ecodes.EV_KEY, btn, 1)
         self._mouse.write(ecodes.EV_SYN, ecodes.SYN_REPORT, 0)
@@ -1024,8 +1047,7 @@ class EvdevActionExecutor(_WaylandActionExecutor):
         self._mouse.write(ecodes.EV_SYN, ecodes.SYN_REPORT, 0)
 
     def double_click(self, x: int, y: int) -> None:
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._aim(x, y)
         btn = self._btn_code("left")
         for _ in range(2):
             self._mouse.write(ecodes.EV_KEY, btn, 1)
@@ -1059,6 +1081,7 @@ class EvdevActionExecutor(_WaylandActionExecutor):
         btn = self._btn_code("left")
         self.move_mouse(start_x, start_y)
         time.sleep(PRE_DRAG_BASE + random.random() * PRE_DRAG_RAND)
+        self._raw_move(start_x, start_y)
         self._mouse.write(ecodes.EV_KEY, btn, 1)
         self._mouse.write(ecodes.EV_SYN, ecodes.SYN_REPORT, 0)
 
@@ -1103,22 +1126,17 @@ class UinputActionExecutor(_WaylandActionExecutor):
         self._dev.move_abs(x, y)
         self._tracker.update(x, y)
 
-    def move_mouse(self, x: int, y: int) -> None:
-        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
-
     def _key_event(self, keycode: int, down: bool) -> None:
         self._dev.key(keycode, down)
 
     def click(self, x: int, y: int, button: str = "left") -> None:
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._aim(x, y)
         self._dev.button(self._btn_code(button), True)
         time.sleep(0.04)
         self._dev.button(self._btn_code(button), False)
 
     def double_click(self, x: int, y: int) -> None:
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._aim(x, y)
         for _ in range(2):
             self._dev.button(self._btn_code("left"), True)
             time.sleep(0.04)
@@ -1135,6 +1153,7 @@ class UinputActionExecutor(_WaylandActionExecutor):
     def drag(self, start_x, start_y, end_x, end_y, duration: float = 0.5) -> None:
         self.move_mouse(start_x, start_y)
         time.sleep(PRE_DRAG_BASE + random.random() * PRE_DRAG_RAND)
+        self._raw_move(start_x, start_y)
         self._dev.button(self._btn_code("left"), True)
         path = windmouse_path(
             start_x,
@@ -1314,24 +1333,19 @@ class MutterRemoteDesktopExecutor(_WaylandActionExecutor):
         )
         self._tracker.update(x, y)
 
-    def move_mouse(self, x: int, y: int) -> None:
-        smooth_move(x, y, self._tracker.get_pos, self._raw_move)
-
     def _button(self, btn: int, pressed: bool) -> None:
         self._session_call("NotifyPointerButton", "ib", (int(btn), bool(pressed)))
 
     def click(self, x: int, y: int, button: str = "left") -> None:
         btn = self._btn_code(button)
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._aim(x, y)
         self._button(btn, True)
         time.sleep(0.04)
         self._button(btn, False)
 
     def double_click(self, x: int, y: int) -> None:
         btn = self._btn_code("left")
-        self.move_mouse(x, y)
-        time.sleep(PRE_CLICK_BASE + random.random() * PRE_CLICK_RAND)
+        self._aim(x, y)
         for _ in range(2):
             self._button(btn, True)
             time.sleep(0.04)
@@ -1456,6 +1470,7 @@ class MutterRemoteDesktopExecutor(_WaylandActionExecutor):
         btn = self._btn_code("left")
         self.move_mouse(start_x, start_y)
         time.sleep(PRE_DRAG_BASE + random.random() * PRE_DRAG_RAND)
+        self._raw_move(start_x, start_y)
         self._button(btn, True)
 
         path = windmouse_path(

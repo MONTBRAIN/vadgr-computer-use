@@ -234,10 +234,13 @@ class TestMacOSActionExecutorMouse:
         post_calls = quartz.CGEventPost.call_args_list
         assert any(c.args[0] == quartz.kCGHIDEventTap for c in post_calls)
 
-    def test_raw_move_updates_internal_tracker(self, macos_mod):
+    def test_a_move_starts_from_the_real_pointer(self, macos_mod, quartz):
         ex = macos_mod.MacOSActionExecutor()
         ex._raw_move(77, 88)
-        assert ex._tracker.get_pos() == (77, 88)
+        quartz.CGEventGetLocation.return_value = SimpleNamespace(x=5.0, y=6.0)
+        with patch.object(macos_mod, "smooth_move") as smooth:
+            ex.move_mouse(77, 88)
+        assert smooth.call_args.args[2]() == (5, 6)
 
     def test_move_mouse_delegates_to_smooth_move(self, macos_mod):
         ex = macos_mod.MacOSActionExecutor()

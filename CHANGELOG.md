@@ -12,8 +12,22 @@ All notable changes to this project are documented here. Format follows [Keep a 
   verify exact signed helper adoption offline for standalone clients.
 - Publish retained profile artifacts without rebuilding their validated bytes.
 
+- Name the active window in the result of `click`, `double_click` and
+  `right_click`, so a client can see when a click reached another window.
+
 ### Fixed
 
+- Click the requested point on Windows when another mouse moves the pointer at
+  the same moment. In a Remote Desktop session the client can put its own
+  pointer back between the move and the press, and the click then landed there.
+  Moves of the real mouse are now ignored while a press is sent, and a click
+  that still lands elsewhere returns an error instead of a success.
+- Start each pointer movement from the real pointer position on Windows, macOS
+  and X11 instead of a remembered one, and always send the final position. A
+  second click on the same point did not move the pointer back to it. Wayland
+  does not report the pointer, so its target is sent again before each press.
+- Open a tab after the client's own browser window was closed. The first
+  `tabs open` failed until the client chose a new window by hand.
 - Preserve Insert in Linux keyboard chords and reject unsupported Wayland keys
   before sending any part of the chord.
 - Read Linux accessibility roles when a toolkit omits the optional role-name

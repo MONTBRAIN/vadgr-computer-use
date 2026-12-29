@@ -61,6 +61,45 @@ def test_xdotool_insert_name_is_normalized():
     run.assert_called_once_with("key", "--clearmodifiers", "ctrl+Insert+Left")
 
 
+class TestX11PointerIsRead:
+    @staticmethod
+    def _run(calls):
+        def run(*args):
+            calls.append(args)
+            return "X=5\nY=6\nSCREEN=0\nWINDOW=1" if args[0] == "getmouselocation" else ""
+
+        return run
+
+    def test_a_move_starts_from_the_real_pointer(self):
+        from computer_use.platform import linux
+
+        with (
+            patch.object(linux, "_run_xdotool", self._run([])),
+            patch.object(linux, "smooth_move") as smooth,
+        ):
+            linux.LinuxActionExecutor().move_mouse(400, 300)
+            assert smooth.call_args.args[2]() == (5, 6)
+
+    def test_a_press_travels_with_its_own_point(self):
+        from computer_use.platform import linux
+
+        calls = []
+        with (
+            patch.object(linux, "_run_xdotool", self._run(calls)),
+            patch.object(linux, "smooth_move"),
+        ):
+            ex = linux.LinuxActionExecutor()
+            ex.click(400, 300, button="right")
+            ex.double_click(40, 30)
+            ex.scroll(7, 8, -1)
+        assert calls == [
+            ("mousemove", "400", "300", "click", "3"),
+            ("mousemove", "40", "30", "click", "--repeat", "2", "--delay", "50", "1"),
+            ("mousemove", "7", "8", "click", "5"),
+        ]
+
+
+
 # -- Display session detection --
 
 
@@ -465,6 +504,16 @@ class TestMutterRemoteDesktopExecutor:
         assert sig == "sdd"
         assert body == (ex._stream_path, 500.0, 400.0)
         assert ex._tracker.get_pos() == (500, 400)
+
+    def test_the_target_is_sent_again_right_before_the_press(self):
+        """A person can move the pointer while the visible movement runs."""
+        ex, rec = _make_mutter_executor()
+        rec.calls.clear()
+        ex.click(300, 200)
+        pointer = [c for c in rec.calls if c[0].startswith("NotifyPointer")]
+        press = next(i for i, c in enumerate(pointer) if c[0] == "NotifyPointerButton")
+        target = ("NotifyPointerMotionAbsolute", "sdd", (ex._stream_path, 300.0, 200.0))
+        assert [tuple(c) for c in pointer[press - 2 : press]] == [target, target]
 
     def test_click_emits_press_and_release(self):
         ex, rec = _make_mutter_executor()

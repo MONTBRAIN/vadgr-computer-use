@@ -142,7 +142,7 @@ class TestSmoothMove:
         # Should end at the target
         assert moves[-1] == (300, 300)
 
-    def test_skips_short_distance(self):
+    def test_a_short_distance_still_sends_the_final_move(self):
         moves = []
 
         def mock_move(x, y):
@@ -152,8 +152,8 @@ class TestSmoothMove:
 
         smooth_move(101, 100, tracker.get_pos, mock_move)
 
-        # Distance < 2, should not move
-        assert len(moves) == 0
+        # The start may be out of date, so the target is always sent.
+        assert moves == [(101, 100)]
 
     def test_accepts_callable_primitives(self):
         """Verify that any callable works as get_cursor_pos and move_primitive."""

@@ -203,6 +203,9 @@ def smooth_move(
     distance = math.hypot(end_x - start_x, end_y - start_y)
 
     if distance < 2:
+        # Still send the move. The start can be a remembered point, and a person
+        # may have moved the pointer away since.
+        move_primitive(end_x, end_y)
         return
 
     path = windmouse_path(start_x, start_y, end_x, end_y)
