@@ -59,8 +59,9 @@ The protected-input review must supply these files before the producer can run:
   installation and dependency resolution disabled. `toolchain.json` also binds
   each native Python distribution archive by URL and SHA-256.
 - `verifier-inputs.json`: exact archive, executable and license identities for
-  native Windows GitHub CLI 2.95.0, plus the fixed offline trusted-root snapshot.
-  Provisioning downloads only these producer inputs, verifies their sizes and
+  native Windows GitHub CLI 2.95.0, plus the size and hash of `trusted-root.jsonl`,
+  the fixed offline trusted-root snapshot committed beside it.
+  Provisioning downloads only the GitHub CLI archives, verifies their sizes and
   hashes, checks native architecture, and freezes the required files. Neither
   the application nor the adoption path downloads anything. The binaries are
   build artifacts, not large committed source files.

@@ -273,6 +273,26 @@ def test_committed_size_budgets_and_verifier_identity_are_bounded():
     )
 
 
+def test_the_trusted_root_needs_no_other_repository(tmp_path, monkeypatch):
+    base = Path(__file__).resolve().parents[2] / "packaging/profiles"
+    downloads = []
+
+    def refuse(url, *_args):
+        downloads.append(url)
+        raise ValueError("stop after the root")
+
+    monkeypatch.setattr(adoption, "checked_download", refuse)
+    with pytest.raises(ValueError, match="stop after the root"):
+        adoption.provision_verifiers(base, tmp_path / "new")
+    assert all(url.startswith("https://github.com/cli/cli/") for url in downloads)
+
+    pins = build.read_json((base / "verifier-inputs.json").read_bytes())
+    (tmp_path / "verifier-inputs.json").write_bytes(build.canonical(pins))
+    (tmp_path / pins["root"]["file"]).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="trusted root differs"):
+        adoption.provision_verifiers(tmp_path, tmp_path / "other")
+
+
 def test_native_workflows_isolate_the_pinned_python_from_owner_packages():
     root = Path(__file__).resolve().parents[2]
     for name in ("profile-wheels.yml",):

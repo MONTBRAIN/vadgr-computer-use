@@ -18,9 +18,9 @@
   "license_sha256": "8999137010582da29456c10e0a628bf3fa7ead05ab3ae5f424ad25cd0dd94574",
   "license_size": 1089,
   "root": {
+    "file": "trusted-root.jsonl",
     "sha256": "3c2cc7f357dc064ec527fdcd78da6e9245c21a381e1abaa0f2b62b186bcac1a1",
-    "size": 5748,
-    "url": "https://raw.githubusercontent.com/MONTBRAIN/vadgr/2705239e177b8f54dd321933d17da623a7e8b1aa/packaging/release-trusted-root.jsonl"
+    "size": 5748
   },
   "schema": 1,
   "version": "2.95.0"

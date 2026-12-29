@@ -89,7 +89,7 @@ def checked_source(source: Path) -> Path:
 def preflight() -> None:
     base = ROOT / "packaging" / "profiles"
     required = [
-        base / name for name in ("size-budgets.json", "verifier-inputs.json")
+        base / name for name in ("size-budgets.json", "verifier-inputs.json", "trusted-root.jsonl")
     ] + [reviewed_input(name) for name in ("source-input.json", "adoption-rules.json")] + [ROOT / "requirements/windows-broker-build.txt"]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.is_file()]
     if missing:

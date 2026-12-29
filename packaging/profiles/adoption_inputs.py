@@ -120,7 +120,9 @@ def provision_verifiers(base: Path, output: Path) -> None:
         raise ValueError("verifier input set differs")
     if output.exists():
         raise ValueError("verifier output must be new")
-    root = checked_download(**pins["root"])
+    root = (base / safe_path(pins["root"]["file"])).read_bytes()
+    if len(root) != pins["root"]["size"] or digest(root) != pins["root"]["sha256"]:
+        raise ValueError("offline trusted root differs from reviewed size or digest")
     # The pinned file is the GitHub CLI's JSON-lines trusted-root format.
     for line in root.splitlines():
         import json
