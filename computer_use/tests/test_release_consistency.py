@@ -60,6 +60,15 @@ def test_background_version_fallback_matches_package():
     )
 
 
+def test_extension_manifest_keeps_the_store_name_and_summary_limit():
+    # The Chrome Web Store takes the title and the summary from the manifest, so
+    # an old name here would return to the store with the next release. The store
+    # refuses a summary of more than 132 characters.
+    manifest = json.loads((ROOT / "extension" / "manifest.json").read_text())
+    assert manifest["name"] == "vadgr"
+    assert 0 < len(manifest["description"]) <= 132
+
+
 def test_extension_manifest_has_the_alarms_permission():
     # Issue #36 (defect 2): the keep-alive alarm is the only guaranteed wake-up
     # that can re-establish the native port after MV3 idle termination. Without

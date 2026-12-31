@@ -1,12 +1,12 @@
-# Privacy Policy - vadgr-computer-use browser tier
+# Privacy Policy - vadgr extension for Chrome
 
-_Last updated: 2026-07-22_
+_Last updated: 2026-12-31_
 
-The **vadgr-computer-use browser tier** is a Chrome extension that acts as a
-bridge between your browser and the **vadgr-computer-use** MCP server that you
-install and run on your own machine. It only does something when that local
-host sends it a command, and it exists solely to let an AI agent you connect
-operate the pages you direct it to.
+**vadgr**, previously listed as "vadgr-computer-use browser tier", is a Chrome
+extension that acts as a bridge between your browser and the
+**vadgr-computer-use** MCP server that you install and run on your own machine.
+It only does something when that local host sends it a command, and it exists
+solely to let an AI agent you connect operate the pages you direct it to.
 
 ## What the extension handles
 
