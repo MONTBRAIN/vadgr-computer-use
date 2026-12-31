@@ -12,6 +12,11 @@ All notable changes to this project are documented here. Format follows [Keep a 
   verify exact signed helper adoption offline for standalone clients.
 - Publish retained profile artifacts without rebuilding their validated bytes.
 
+### Changed
+
+- The Chrome extension is now named `vadgr`, with a summary in plain words. The
+  rename changes no permission and no store ID.
+
 ### Fixed
 
 - Preserve Insert in Linux keyboard chords and reject unsupported Wayland keys
